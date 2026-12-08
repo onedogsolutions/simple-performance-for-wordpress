@@ -239,6 +239,19 @@ export default function CoreSettings( { settings, onChange } ) {
 		</SettingsRow>
 	);
 
+	// For toggles whose default is on. A settings payload written by an older
+	// version has no key at all, and `!! undefined` would show the switch off
+	// while the server applies the on-by-default behavior — `!== false` is the
+	// same "absent means the new default" rule SPFW_Settings::get() applies.
+	const toggleRowDefaultOn = ( key, title, description ) => (
+		<SettingsRow title={ title } description={ description }>
+			<Toggle
+				checked={ core[ key ] !== false }
+				onChange={ ( v ) => onChange( key, v ) }
+			/>
+		</SettingsRow>
+	);
+
 	return (
 		<>
 			<SettingsCard
@@ -825,7 +838,7 @@ export default function CoreSettings( { settings, onChange } ) {
 					'simple-performance-for-wordpress'
 				) }
 				description={ __(
-					'Control WP-Cron behavior and disable public site search.',
+					'Control WP-Cron behavior, public site search, and random-content redirects.',
 					'simple-performance-for-wordpress'
 				) }
 			>
@@ -928,6 +941,17 @@ export default function CoreSettings( { settings, onChange } ) {
 						) }
 					</div>
 				</SettingsRow>
+				{ toggleRowDefaultOn(
+					'disable_random_content',
+					__(
+						'Disable random content redirects',
+						'simple-performance-for-wordpress'
+					),
+					__(
+						'WordPress 7.2 redirects /random/ — and ?random on any archive — to a randomly chosen post. That response can never be cached, and picking the post runs a fresh database query on every hit, so it is switched off here by default. The redirect stops as soon as you save. The /random/ address itself keeps showing the page it replaced until permalinks are re-saved under Settings → Permalinks, then it returns 404. Turn this off to restore the feature. No effect on WordPress 7.1 and older.',
+						'simple-performance-for-wordpress'
+					)
+				) }
 			</SettingsCard>
 
 			<SettingsCard

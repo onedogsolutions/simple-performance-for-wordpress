@@ -127,6 +127,13 @@ function apply_filters( $tag, $value ) {
 	return $value;
 }
 
+// Core's return-a-constant helpers are what the plugin hands to add_filter() as
+// string callbacks, so a test that applies a recorded callback the way WordPress
+// would needs them defined.
+function __return_false() {
+	return false;
+}
+
 // do_action() records rather than discards: SPFW_Module_Fonts::purge_generated_css()
 // fires four LiteSpeed purge hooks in a deliberate order (page cache last), and
 // "fires them in that order" is only assertable if the stub keeps them.

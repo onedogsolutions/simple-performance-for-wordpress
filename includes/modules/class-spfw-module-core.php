@@ -156,6 +156,45 @@ class SPFW_Module_Core implements SPFW_Module {
 			remove_filter( 'wp_robots', 'wp_robots_max_image_preview_large' );
 		}
 
+		// WordPress 7.2 sends /random/ — and ?random on the home or any archive —
+		// through the main query and 302s to a randomly selected published post.
+		// Two reasons this is off by default here. It cannot be cached: the
+		// response is a redirect to a different post on every hit and core sends
+		// nocache_headers() with it, so on the LiteSpeed stack every request is a
+		// full PHP + MySQL round trip the page cache is obliged to miss — and a
+		// redirect that did get cached would hand every visitor the same
+		// "random" post. And selecting one costs more than it looks: core samples
+		// up to 50 IDs across the whole ID range and then runs the archive query
+		// those IDs came from, which is why core itself excludes search from it.
+		//
+		// wp_enable_random_content_redirect is core's own switch, and one filter
+		// covers the whole feature: WP::handle_random() checks it before attaching
+		// any of its query filters, and WP_Rewrite::random_rewrite_rules() returns
+		// no rules while it is false, so nothing is registered for /random/ URLs at
+		// the next flush.
+		//
+		// Rules generated before the toggle was switched on do stay in the stored
+		// rewrite option until something flushes it — core's own note on that
+		// filter says as much. Measured on a 7.2 site rather than assumed: with the
+		// gate off a stale rule resolves to `?random=1`, skips the selection query
+		// and the redirect, and serves the page already living at that address —
+		// /random/ gave the front page, whose canonical correctly pointed back at
+		// /. Not quite harmless though: on an archive rule (/random/category/…) the
+		// archive came back with the /random/ URL as its own canonical, so each
+		// archive keeps a self-canonical duplicate of itself until the rules are
+		// regenerated. Re-saving Settings → Permalinks clears them — the 8 rules
+		// that site had went to 0 and /random/ began returning 404. Flushing from a
+		// settings save is deliberately still not done: it rewrites the root
+		// .htaccess, the same write the file monitor watches, and the 2.17.0 resync
+		// loop is why this plugin does not reach for flush_rewrite_rules(). Same
+		// trade as disable_wp_sitemaps above; the user-facing copy says to re-save
+		// permalinks instead.
+		//
+		// The hook is unknown to WordPress 7.1 and older, where this block is inert.
+		if ( ! empty( $c['disable_random_content'] ) ) {
+			add_filter( 'wp_enable_random_content_redirect', '__return_false' );
+		}
+
 		if ( ! empty( $c['disable_block_css'] ) && ! is_admin() ) {
 			add_action( 'wp_enqueue_scripts', array( $this, 'dequeue_block_editor_css' ), 100 );
 			remove_action( 'wp_enqueue_scripts', 'wp_enqueue_global_styles' );

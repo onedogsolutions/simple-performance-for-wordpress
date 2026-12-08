@@ -63,6 +63,10 @@ class SPFW_Settings {
 				'disable_jquery_migrate' => true,
 				'disable_wp_sitemaps'    => false,
 				'remove_robots_max_image_preview' => false,
+				// WordPress 7.2 routes /random/ (and ?random on any archive) to a
+				// randomly chosen post. Uncacheable by design, so on by default
+				// here: see the note in SPFW_Module_Core::register().
+				'disable_random_content'          => true,
 				'disable_block_css'      => false,
 				'block_css_smart_mode'   => true,
 				'streamline_dashboard'   => false,
@@ -595,6 +599,7 @@ class SPFW_Settings {
 			'disable_jquery_migrate',
 			'disable_wp_sitemaps',
 			'remove_robots_max_image_preview',
+			'disable_random_content',
 			'disable_block_css',
 			'block_css_smart_mode',
 			'streamline_dashboard',

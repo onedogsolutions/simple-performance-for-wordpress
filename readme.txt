@@ -2,9 +2,9 @@
 Contributors: One Dog Solutions
 Tags: performance, security, rest-api, litespeed, fonts
 Requires at least: 6.0
-Tested up to: 7.0
+Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.24.0
+Stable tag: 2.25.0
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -36,6 +36,7 @@ Simple Performance for WordPress consolidates highest-value performance, REST AP
 * Disable WP-Cron (for sites with a real system cron) and tune the cron lock timeout
 * Control the Speculative Loading API (prefetch/prerender) — disable or run in conservative mode
 * Disable public site search (redirect to homepage or return 404)
+* Disable the WordPress 7.2 random-content redirects (`/random/` → a random post). On by default: that redirect can never be cached and each hit costs a database query
 * Disable scaled image generation and selectively skip intermediate image sizes
 
 = WooCommerce Optimizations (shown when WooCommerce is active) =
@@ -105,6 +106,10 @@ Nothing changes. The "self-host Google Fonts" feature only takes effect once a s
 No — the compiled admin interface ships in the plugin ZIP. Node.js and npm are only needed if you're developing the plugin itself from source.
 
 == Changelog ==
+
+= 2.25.0 =
+* Added: "Disable random content redirects" on the Core tab, **on by default**. WordPress 7.2 answers `/random/` — and `?random` on the home page or any archive — by running the main query and sending a 302 redirect to a randomly selected post. The response can never be cached, because core sends no-cache headers with the redirect, so on LiteSpeed every request is a full PHP and database round trip that the page cache is obliged to miss — and a redirect that did get cached would hand every visitor the same "random" post. Choosing the post is not free either: core samples up to 50 IDs across the whole post ID range and then runs the archive query those IDs came from, which is the same cost that makes it exclude search. The toggle uses WordPress' own `wp_enable_random_content_redirect` switch, so switching it off restores core's behavior exactly. No effect on WordPress 7.1 and older, which have no such feature. Switching it on stops the redirect immediately; on a site whose database already holds `/random/` rewrite rules, that address keeps showing the page it used to redirect from until permalinks are re-saved under Settings → Permalinks, after which it returns 404.
+* Changed: because the toggle is on by default, updating to 2.25.0 closes `/random/` on existing sites as well as new ones. Nothing else about a site's behavior changes, and one click on the Core tab brings the feature back.
 
 = 2.24.0 =
 * Changed: the CSP policy builder's two all-in-one pre-fill buttons — "Pre-fill common third-party origins" and "Pre-fill payment provider origins" — are replaced by one provider picker. Google Analytics / Tag Manager, Google Maps, Microsoft Clarity, Meta Pixel, LinkedIn Insight, Pinterest, ad conversion tracking, Stripe, PayPal, reCAPTCHA and Google Fonts are each ticked individually, so a Stripe-only shop no longer receives PayPal's hosts, and a site with a pixel but no ad campaigns no longer receives DoubleClick and Google Ads hosts it never contacts. The panel reports how many origins the selection adds, and warns before you save when the selection would go past the per-directive source limit.
