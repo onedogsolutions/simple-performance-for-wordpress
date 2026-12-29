@@ -1,10 +1,21 @@
 import { __, sprintf } from '@wordpress/i18n';
-import { useState } from '@wordpress/element';
+import { useState, useEffect } from '@wordpress/element';
 import SettingsCard from './SettingsCard';
 import SettingsRow from './SettingsRow';
 import Toggle from './Toggle';
 import CspPolicyCard from './CspPolicyCard';
 import PhpWhitelistCard from './PhpWhitelistCard';
+
+function hostListToText( list ) {
+	return Array.isArray( list ) ? list.join( '\n' ) : '';
+}
+
+function textToHostList( text ) {
+	return text
+		.split( /[\r\n,]+/ )
+		.map( ( item ) => item.trim() )
+		.filter( Boolean );
+}
 
 const STATUS_STYLES = {
 	ok: {
@@ -374,6 +385,78 @@ function PermissionsPolicyRow( { hardening, onChange } ) {
 						</div>
 					);
 				} ) }
+			</div>
+		</SettingsRow>
+	);
+}
+
+// Reverse-proxy/CDN trust controls, presented as settings so site owners do
+// not need to add PHP filters to make CSP report URLs and HTTPS detection work
+// behind Cloudflare, QUIC.cloud, or another TLS-terminating proxy.
+function ProxyTrustRow( { hardening, onChange } ) {
+	const enabled = !! hardening.trust_forwarded_headers;
+	const [ localHosts, setLocalHosts ] = useState( '' );
+
+	useEffect( () => {
+		setLocalHosts( hostListToText( hardening.trusted_proxy_hosts ) );
+	}, [ hardening.trusted_proxy_hosts ] );
+
+	return (
+		<SettingsRow
+			title={ __(
+				'Trust reverse-proxy headers (Cloudflare / QUIC.cloud)',
+				'simple-performance-for-wordpress'
+			) }
+			description={ __(
+				'Enable when a CDN or reverse proxy terminates HTTPS in front of this site and forwards X-Forwarded-Proto or X-Forwarded-Host. The plugin then uses those headers for CSP report URLs and HTTPS detection (HSTS). Leave this off when the site is reached directly, because forwarded headers from untrusted clients can be spoofed.',
+				'simple-performance-for-wordpress'
+			) }
+		>
+			<div className="w-full space-y-3">
+				<Toggle
+					checked={ enabled }
+					onChange={ ( v ) =>
+						onChange( 'trust_forwarded_headers', v )
+					}
+				/>
+
+				{ enabled && (
+					<div>
+						<label
+							htmlFor="spfw-trusted-proxy-hosts"
+							className="block text-sm font-medium text-gray-700"
+						>
+							{ __(
+								'Additional trusted hostnames (optional)',
+								'simple-performance-for-wordpress'
+							) }
+						</label>
+						<p className="mt-1 text-xs text-gray-500">
+							{ __(
+								'One hostname per line for alias domains the proxy forwards, such as www.example.com. Your WordPress home and site URL hosts are trusted automatically. Full URLs are reduced to their hostnames.',
+								'simple-performance-for-wordpress'
+							) }
+						</p>
+						<textarea
+							id="spfw-trusted-proxy-hosts"
+							rows={ 3 }
+							value={ localHosts }
+							onChange={ ( e ) =>
+								setLocalHosts( e.target.value )
+							}
+							onBlur={ () =>
+								onChange(
+									'trusted_proxy_hosts',
+									textToHostList( localHosts )
+								)
+							}
+							placeholder={
+								'www.example.com\nstaging.example.com'
+							}
+							className="mt-2 block w-full rounded-md border-0 py-1.5 px-3 text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 focus:ring-2 focus:ring-inset focus:ring-indigo-600 text-sm font-mono"
+						/>
+					</div>
+				) }
 			</div>
 		</SettingsRow>
 	);
@@ -1244,6 +1327,11 @@ export default function HardeningSettings( {
 						}
 					/>
 				</SettingsRow>
+
+				<ProxyTrustRow
+					hardening={ hardening }
+					onChange={ onChange }
+				/>
 
 				<SettingsRow
 					title={ __(

@@ -210,8 +210,9 @@ class SPFW_Module_Database implements SPFW_Module {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
 		$data['tables'] = (int) $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(table_name) FROM information_schema.tables WHERE table_schema = %s AND Engine <> 'InnoDB' AND data_free > 0",
-				DB_NAME
+				"SELECT COUNT(table_name) FROM information_schema.tables WHERE table_schema = %s AND Engine <> 'InnoDB' AND data_free > 0 AND table_name LIKE %s",
+				DB_NAME,
+				$wpdb->esc_like( $wpdb->prefix ) . '%'
 			)
 		);
 
@@ -483,8 +484,9 @@ class SPFW_Module_Database implements SPFW_Module {
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
 		$tables = $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT table_name FROM information_schema.tables WHERE table_schema = %s AND Engine <> 'InnoDB' AND data_free > 0",
-				DB_NAME
+				"SELECT table_name FROM information_schema.tables WHERE table_schema = %s AND Engine <> 'InnoDB' AND data_free > 0 AND table_name LIKE %s",
+				DB_NAME,
+				$wpdb->esc_like( $wpdb->prefix ) . '%'
 			)
 		);
 
@@ -495,8 +497,19 @@ class SPFW_Module_Database implements SPFW_Module {
 		$count = 0;
 
 		foreach ( $tables as $table ) {
+			$name = isset( $table->table_name ) ? (string) $table->table_name : '';
+
+			// Only ever optimize WordPress-prefixed tables with conventional
+			// identifiers. The name is interpolated into the DDL statement, so
+			// it must be validated and backtick-quoted.
+			if ( '' === $name || 0 !== strpos( $name, $wpdb->prefix ) || ! preg_match( '/^[A-Za-z0-9_]+$/', $name ) ) {
+				continue;
+			}
+
+			$escaped = str_replace( '`', '``', $name );
+
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$result = $wpdb->query( "OPTIMIZE TABLE {$table->table_name}" );
+			$result = $wpdb->query( "OPTIMIZE TABLE `{$escaped}`" );
 			if ( false !== $result ) {
 				$count++;
 			}

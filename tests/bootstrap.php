@@ -67,12 +67,19 @@ function wp_parse_url( $url, $component = -1 ) {
 	return parse_url( $url, $component );
 }
 
-global $spfw_test_home_url;
+global $spfw_test_home_url, $spfw_test_site_url;
 $spfw_test_home_url = 'http://example.com';
+$spfw_test_site_url = null;
 
 function home_url( $path = '' ) {
 	global $spfw_test_home_url;
 	return $spfw_test_home_url . $path;
+}
+
+function site_url( $path = '' ) {
+	global $spfw_test_home_url, $spfw_test_site_url;
+	$base = null !== $spfw_test_site_url ? $spfw_test_site_url : $spfw_test_home_url;
+	return $base . $path;
 }
 
 function esc_url_raw( $url ) {
@@ -285,9 +292,9 @@ global $spfw_test_rest_routes, $spfw_test_capabilities;
 $spfw_test_rest_routes  = array();
 $spfw_test_capabilities = array( 'manage_options' => true );
 
-if ( ! class_exists( 'WP_REST_Server' ) ) {
-	class WP_REST_Server {
-		const READABLE   = 'GET';
+	if ( ! class_exists( 'WP_REST_Server' ) ) {
+		class WP_REST_Server {
+			const READABLE   = 'GET';
 		const CREATABLE  = 'POST';
 		const EDITABLE   = 'POST, PUT, PATCH';
 		const DELETABLE  = 'DELETE';
@@ -398,6 +405,11 @@ function is_home() {
 function is_archive() {
 	global $spfw_test_page;
 	return 'archive' === $spfw_test_page;
+}
+
+function is_author() {
+	global $spfw_test_page;
+	return 'author' === $spfw_test_page;
 }
 
 function is_singular( $type = '' ) {
@@ -567,11 +579,17 @@ function is_wp_error( $thing ) {
 // URL => array( 'code' => int, 'body' => string ), or a WP_Error instance.
 // Anything not listed returns a 404 with an empty body, so a test that forgets
 // to describe a URL fails loudly rather than silently passing on a default.
-global $spfw_test_http;
-$spfw_test_http = array();
+global $spfw_test_http, $spfw_test_http_calls;
+$spfw_test_http      = array();
+$spfw_test_http_calls = array();
 
 function wp_remote_get( $url, $args = array() ) {
-	global $spfw_test_http;
+	global $spfw_test_http, $spfw_test_http_calls;
+
+	$spfw_test_http_calls[] = array(
+		'url'  => $url,
+		'args' => $args,
+	);
 
 	foreach ( $spfw_test_http as $match => $response ) {
 		if ( false !== strpos( (string) $url, $match ) ) {
@@ -579,10 +597,39 @@ function wp_remote_get( $url, $args = array() ) {
 		}
 	}
 
+	if ( ! class_exists( 'WP_REST_Response' ) ) {
+		class WP_REST_Response {
+
+			public $data;
+			public $status;
+
+			public function __construct( $data = null, $status = 200 ) {
+				$this->data   = $data;
+				$this->status = $status;
+			}
+
+			public function get_data() {
+				return $this->data;
+			}
+
+			public function set_data( $data ) {
+				$this->data = $data;
+			}
+
+			public function get_status() {
+				return $this->status;
+			}
+		}
+	}
+
 	return array(
 		'code' => 404,
 		'body' => '',
 	);
+}
+
+function wp_safe_remote_get( $url, $args = array() ) {
+	return wp_remote_get( $url, $args );
 }
 
 function wp_remote_retrieve_body( $response ) {

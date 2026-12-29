@@ -57,3 +57,25 @@ vendor/
 # defects). Purely a local optimization — tracking it means every test run
 # dirties the tree and every branch conflicts on it.
 .phpunit.result.cache
+
+# Test and tooling caches / coverage output
+.phpunit.cache/
+coverage/
+.eslintcache
+
+# Local agent tooling state
+.claude/
+.qoder/
+
+# Local planning documents (scratchpads, never part of the plugin)
+*_PLAN.md
+*-plan.md
+*.plan.md
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+*.swp
+*~
+*.tmp
+*.bak

@@ -129,6 +129,10 @@ class SPFW_MainWP_Child {
 			return $information;
 		}
 
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return $this->fail( $information, 'insufficient permissions' );
+		}
+
 		$action = wp_unslash( $post['spfw_action'] );
 		$data   = null;
 
@@ -143,14 +147,11 @@ class SPFW_MainWP_Child {
 			if ( ! is_array( $incoming ) ) {
 				return $this->fail( $information, 'invalid settings payload' );
 			}
+			$incoming = $this->strip_volatile_settings( $incoming );
 			SPFW_Settings::update( $incoming );
 			do_action( 'litespeed_purge_all' );
 			$settings = SPFW_Settings::get();
 		} elseif ( in_array( $action, self::FILE_ACTIONS, true ) ) {
-			if ( ! current_user_can( 'manage_options' ) ) {
-				return $this->fail( $information, 'insufficient permissions' );
-			}
-
 			$data = $this->file_action( $action, $post );
 
 			if ( is_wp_error( $data ) ) {
@@ -183,6 +184,54 @@ class SPFW_MainWP_Child {
 		}
 
 		return $information;
+	}
+
+	/**
+	 * Drop site-specific / internal-only keys from an incoming settings
+	 * payload before it is merged into the stored option. A dashboard export
+	 * may carry hashes, probe verdicts, snapshots, and scan results that are
+	 * valid only on the site that produced them.
+	 *
+	 * @param array $settings Incoming settings array.
+	 * @return array
+	 */
+	private function strip_volatile_settings( array $settings ) {
+		unset( $settings['version'] );
+
+		if ( isset( $settings['hardening'] ) && is_array( $settings['hardening'] ) ) {
+			foreach ( array(
+				'htaccess_hash',
+				'uploads_htaccess_hash',
+				'root_htaccess_hash',
+				'htaccess_enforcement',
+				'user_ini_hash',
+				'user_ini_guard_hash',
+				'user_ini_canary_hash',
+				'user_ini_written',
+				'output_changed',
+				'cache_purged',
+				'file_monitor_snapshot',
+				'file_monitor_last_scan',
+				'file_monitor_pending',
+				'file_monitor_verified',
+			) as $key ) {
+				unset( $settings['hardening'][ $key ] );
+			}
+		}
+
+		if ( isset( $settings['fonts'] ) && is_array( $settings['fonts'] ) ) {
+			foreach ( array(
+				'discovered',
+				'last_scan',
+				'needs_rescan',
+				'last_scan_report',
+				'rendered_for',
+			) as $key ) {
+				unset( $settings['fonts'][ $key ] );
+			}
+		}
+
+		return $settings;
 	}
 
 	/**

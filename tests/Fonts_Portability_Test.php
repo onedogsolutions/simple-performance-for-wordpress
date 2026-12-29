@@ -143,11 +143,27 @@ class Fonts_Portability_Test extends TestCase {
 	 * @param string $host Scheme and host, no trailing slash.
 	 * @return string
 	 */
+	private function font_a() {
+		return str_repeat( 'a', 40 ) . '.woff2';
+	}
+
+	/**
+	 * Second valid sha1-named font file for fixtures.
+	 *
+	 * @return string
+	 */
+	private function font_b() {
+		return str_repeat( 'b', 40 ) . '.woff2';
+	}
+
 	private function absolute_css( $host = 'http://example.com' ) {
+		$a = $this->font_a();
+		$b = $this->font_b();
+
 		return "@font-face{font-family:'Open Sans';font-weight:400;"
-			. "src:url({$host}/wp-content/uploads/ods-fonts/aaa.woff2) format('woff2');}\n"
+			. "src:url({$host}/wp-content/uploads/ods-fonts/{$a}) format('woff2');}\n"
 			. "@font-face{font-family:'Open Sans';font-weight:700;"
-			. "src:url({$host}/wp-content/uploads/ods-fonts/bbb.woff2) format('woff2');}\n";
+			. "src:url({$host}/wp-content/uploads/ods-fonts/{$b}) format('woff2');}\n";
 	}
 
 	/**
@@ -168,7 +184,7 @@ class Fonts_Portability_Test extends TestCase {
 						'css'      => $css,
 						'hash'     => sha1( $css ),
 						'families' => array( 'Open Sans:400', 'Open Sans:700' ),
-						'files'    => array( 'aaa.woff2', 'bbb.woff2' ),
+						'files'    => array( $this->font_a(), $this->font_b() ),
 					),
 					'rendered_for'    => $rendered_for,
 				),
@@ -194,8 +210,8 @@ class Fonts_Portability_Test extends TestCase {
 			$out,
 			'Stored CSS must never carry a hostname — that is what strands font URLs on the old origin after a domain move.'
 		);
-		$this->assertStringContainsString( '%%SPFW_FONTS_URL%%/aaa.woff2', $out );
-		$this->assertStringContainsString( '%%SPFW_FONTS_URL%%/bbb.woff2', $out );
+		$this->assertStringContainsString( '%%SPFW_FONTS_URL%%/' . $this->font_a(), $out );
+		$this->assertStringContainsString( '%%SPFW_FONTS_URL%%/' . $this->font_b(), $out );
 	}
 
 	/**
@@ -222,7 +238,7 @@ class Fonts_Portability_Test extends TestCase {
 		$tokenized = $this->call( $module, 'portable_css', array( $this->absolute_css() ) );
 		$rendered  = $this->call( $module, 'render_css', array( $tokenized ) );
 
-		$this->assertStringContainsString( 'url(/wp-content/uploads/ods-fonts/aaa.woff2)', $rendered );
+		$this->assertStringContainsString( 'url(/wp-content/uploads/ods-fonts/' . $this->font_a() . ')', $rendered );
 		$this->assertStringNotContainsString( 'http://example.com', $rendered );
 	}
 
@@ -240,7 +256,7 @@ class Fonts_Portability_Test extends TestCase {
 		$rendered  = $this->call( $module, 'render_css', array( $tokenized ) );
 
 		// wp_upload_dir() reports example.com; the site is site.example.
-		$this->assertStringContainsString( 'url(http://example.com/wp-content/uploads/ods-fonts/aaa.woff2)', $rendered );
+		$this->assertStringContainsString( 'url(http://example.com/wp-content/uploads/ods-fonts/' . $this->font_a() . ')', $rendered );
 
 		$runtime = $module->runtime_info();
 		$this->assertFalse( $runtime['same_origin'], 'A cross-host uploads base must be reported as cross-origin so the Fonts tab can warn.' );
@@ -271,8 +287,9 @@ class Fonts_Portability_Test extends TestCase {
 	public function test_tokenizer_does_not_corrupt_unrelated_css_containing_the_substring() {
 		$module = new SPFW_Module_Fonts();
 
+		$a   = $this->font_a();
 		$css = "@font-face{font-family:'ods-fonts display';"
-			. "src:local('ods-fonts'),url(http://example.com/wp-content/uploads/ods-fonts/aaa.woff2) format('woff2');"
+			. "src:local('ods-fonts'),url(http://example.com/wp-content/uploads/ods-fonts/{$a}) format('woff2');"
 			. "unicode-range:U+0000-00FF;}";
 
 		$out = $this->call( $module, 'portable_css', array( $css ) );
@@ -280,7 +297,7 @@ class Fonts_Portability_Test extends TestCase {
 		$this->assertStringContainsString( "font-family:'ods-fonts display'", $out );
 		$this->assertStringContainsString( "local('ods-fonts')", $out );
 		$this->assertStringContainsString( 'unicode-range:U+0000-00FF', $out );
-		$this->assertStringContainsString( 'url(%%SPFW_FONTS_URL%%/aaa.woff2)', $out );
+		$this->assertStringContainsString( 'url(%%SPFW_FONTS_URL%%/' . $this->font_a() . ')', $out );
 	}
 
 	// -----------------------------------------------------------------------
@@ -310,7 +327,7 @@ class Fonts_Portability_Test extends TestCase {
 			$on_disk,
 			'A cloned site must not keep serving the original domain\'s font URLs.'
 		);
-		$this->assertStringContainsString( 'url(/wp-content/uploads/ods-fonts/aaa.woff2)', $on_disk );
+		$this->assertStringContainsString( 'url(/wp-content/uploads/ods-fonts/' . $this->font_a() . ')', $on_disk );
 
 		$this->assertSame(
 			'/wp-content/uploads/ods-fonts',
@@ -460,8 +477,8 @@ class Fonts_Portability_Test extends TestCase {
 			$head,
 			'Preload hrefs must not name the old origin — a cross-origin font preload fails CORS exactly like the stylesheet reference does.'
 		);
-		$this->assertStringContainsString( 'href="/wp-content/uploads/ods-fonts/aaa.woff2"', $head );
-		$this->assertStringContainsString( 'url(/wp-content/uploads/ods-fonts/aaa.woff2)', $on_disk );
+		$this->assertStringContainsString( 'href="/wp-content/uploads/ods-fonts/' . $this->font_a() . '"', $head );
+		$this->assertStringContainsString( 'url(/wp-content/uploads/ods-fonts/' . $this->font_a() . ')', $on_disk );
 	}
 
 	/**
@@ -482,8 +499,8 @@ class Fonts_Portability_Test extends TestCase {
 		$module->preload_local_fonts();
 		$head = ob_get_clean();
 
-		$this->assertStringContainsString( 'href="http://example.com/wp-content/uploads/ods-fonts/aaa.woff2"', $head );
-		$this->assertStringContainsString( 'url(http://example.com/wp-content/uploads/ods-fonts/aaa.woff2)', $on_disk );
+		$this->assertStringContainsString( 'href="http://example.com/wp-content/uploads/ods-fonts/' . $this->font_a() . '"', $head );
+		$this->assertStringContainsString( 'url(http://example.com/wp-content/uploads/ods-fonts/' . $this->font_a() . ')', $on_disk );
 	}
 
 	// -----------------------------------------------------------------------
@@ -595,7 +612,7 @@ class Fonts_Portability_Test extends TestCase {
 			),
 			'fonts.gstatic.com/s/opensans'   => array(
 				'code' => 200,
-				'body' => 'WOFF2BINARY',
+				'body' => 'wOF2BINARY',
 			),
 		);
 
@@ -645,7 +662,7 @@ class Fonts_Portability_Test extends TestCase {
 		$fonts = SPFW_Settings::group( 'fonts' );
 
 		$this->assertStringNotContainsString( 'prod.example', $fonts['discovered']['css'] );
-		$this->assertStringContainsString( '%%SPFW_FONTS_URL%%/aaa.woff2', $fonts['discovered']['css'] );
+		$this->assertStringContainsString( '%%SPFW_FONTS_URL%%/' . $this->font_a(), $fonts['discovered']['css'] );
 		$this->assertSame( '', $fonts['rendered_for'], 'Clearing rendered_for is what makes the next front-end request regenerate the file.' );
 	}
 

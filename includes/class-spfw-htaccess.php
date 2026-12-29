@@ -192,10 +192,46 @@ class SPFW_Htaccess {
 	 * @return string Full pattern suitable for a RewriteRule first argument.
 	 */
 	private static function root_rewrite_pattern( $suffix ) {
-		$base   = ltrim( self::get_uri_base(), '/' );
-		$prefix = '' !== $base ? preg_quote( $base, '/' ) : '';
+		$prefix = self::root_rewrite_prefix();
 
 		return '^/?' . $prefix . $suffix;
+	}
+
+	/**
+	 * Path prefix, relative to the directory holding the root .htaccess,
+	 * under which the WordPress installation lives.
+	 *
+	 * RewriteRule patterns in a per-directory .htaccess are matched against
+	 * the path relative to that directory. A subdirectory install (home_url
+	 * /blog, .htaccess inside /blog) therefore needs no /blog/ prefix;
+	 * prefixing it made the rule miss xmlrpc.php on servers that honor the
+	 * rewrite rule while ignoring <Files>/<FilesMatch> (OpenLiteSpeed). When
+	 * WordPress lives in its own directory from the home root (home_url /,
+	 * site_url /wp), the relative prefix is wp/.
+	 *
+	 * @return string Regex-escaped prefix ending in '/', or ''.
+	 */
+	private static function root_rewrite_prefix() {
+		$home_url = home_url();
+		$site_url = function_exists( 'site_url' ) ? site_url() : $home_url;
+
+		$home_path = wp_parse_url( $home_url, PHP_URL_PATH );
+		$site_path = wp_parse_url( $site_url, PHP_URL_PATH );
+
+		$home_path = is_string( $home_path ) ? trim( $home_path, '/' ) : '';
+		$site_path = is_string( $site_path ) ? trim( $site_path, '/' ) : '';
+
+		$relative = '';
+
+		if ( '' !== $site_path ) {
+			if ( '' === $home_path ) {
+				$relative = $site_path;
+			} elseif ( 0 === strpos( $site_path . '/', $home_path . '/' ) ) {
+				$relative = trim( substr( $site_path, strlen( $home_path ) ), '/' );
+			}
+		}
+
+		return '' !== $relative ? preg_quote( $relative . '/', '/' ) : '';
 	}
 
 	/**

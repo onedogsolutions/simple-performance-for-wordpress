@@ -149,6 +149,8 @@ class SPFW_Module_Hardening implements SPFW_Module {
 		'hsts_include_subdomains',
 		'hsts_preload',
 		'permissions_policy',
+		'trust_forwarded_headers',
+		'trusted_proxy_hosts',
 	);
 
 	/**
@@ -1820,16 +1822,50 @@ class SPFW_Module_Hardening implements SPFW_Module {
 			return;
 		}
 
+		if ( self::is_author_enumeration_probe() ) {
+			wp_safe_redirect( home_url( '/' ), 301 );
+			exit;
+		}
+	}
+
+	/**
+	 * Whether the current request is an author-enumeration probe, via the
+	 * author archive conditional or an author query argument. Checking
+	 * $_GET as well as the raw query string covers URL-encoded values and
+	 * array-shaped author parameters (e.g. ?author=%31, ?author[]=1).
+	 *
+	 * @return bool
+	 */
+	public static function is_author_enumeration_probe() {
+		if ( is_author() ) {
+			return true;
+		}
+
 		$query_string = isset( $_SERVER['QUERY_STRING'] )
 			? sanitize_text_field( wp_unslash( $_SERVER['QUERY_STRING'] ) )
 			: '';
 
-		$is_probe = is_author() || preg_match( '/(^|&)author=\d/i', $query_string );
-
-		if ( $is_probe ) {
-			wp_safe_redirect( home_url( '/' ), 301 );
-			exit;
+		if ( preg_match( '/(^|&)author=\d/i', $query_string ) ) {
+			return true;
 		}
+
+		// Read-only routing decision: no state change or privilege depends on
+		// this value, so no nonce applies.
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing check.
+		if ( isset( $_GET['author'] ) ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Type-checked and matched numerically below.
+			$author = wp_unslash( $_GET['author'] );
+
+			if ( is_array( $author ) ) {
+				return true;
+			}
+
+			if ( is_scalar( $author ) && preg_match( '/^\d+$/', trim( (string) $author ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -2737,7 +2773,7 @@ class SPFW_Module_Hardening implements SPFW_Module {
 
 		$origin = self::request_origin();
 
-		if ( '' !== $origin['scheme'] && '' !== $origin['host'] ) {
+		if ( in_array( $origin['scheme'], array( 'http', 'https' ), true ) && '' !== $origin['host'] ) {
 			$parts = wp_parse_url( $url );
 
 			if ( is_array( $parts ) && ! empty( $parts['host'] ) ) {
@@ -2749,7 +2785,12 @@ class SPFW_Module_Hardening implements SPFW_Module {
 			}
 		}
 
-		return esc_url_raw( $url );
+		// A CSP source expression cannot contain whitespace or a semicolon:
+		// either would split or terminate the directive and allow an injected
+		// origin to become part of the reported policy.
+		$url = preg_replace( '/[\s;]+/', '', (string) $url );
+
+		return esc_url_raw( $url, array( 'http', 'https' ) );
 	}
 
 	/**
@@ -2770,27 +2811,41 @@ class SPFW_Module_Hardening implements SPFW_Module {
 	 * @return string Possibly-modified policy string.
 	 */
 	private static function ensure_connect_src_allows( $policy, $report_url ) {
+		if ( preg_match( '/[\s;]/', (string) $report_url ) ) {
+			return $policy;
+		}
+
 		$report_parts = wp_parse_url( $report_url );
 
 		if ( ! is_array( $report_parts ) || empty( $report_parts['host'] ) ) {
 			return $policy;
 		}
 
-		$report_origin = ( isset( $report_parts['scheme'] ) ? $report_parts['scheme'] : 'https' ) . '://' . $report_parts['host'];
+		$report_scheme = isset( $report_parts['scheme'] ) ? strtolower( (string) $report_parts['scheme'] ) : '';
+		$report_host   = strtolower( (string) $report_parts['host'] );
+
+		if ( ! in_array( $report_scheme, array( 'http', 'https' ), true ) || '' === $report_host || ! preg_match( '/^[a-z0-9.-]+$/', $report_host ) ) {
+			return $policy;
+		}
+
+		$report_port   = isset( $report_parts['port'] ) ? (int) $report_parts['port'] : 0;
+		$report_origin = $report_scheme . '://' . $report_host . ( $report_port > 0 ? ':' . $report_port : '' );
 
 		// Compare against the site's own origin (home_url), also checking port.
-		$home_parts = wp_parse_url( home_url() );
+		$home_parts  = wp_parse_url( home_url() );
 		$home_origin = '';
 
 		if ( is_array( $home_parts ) && ! empty( $home_parts['host'] ) ) {
-			$home_origin = ( isset( $home_parts['scheme'] ) ? $home_parts['scheme'] : 'https' ) . '://' . $home_parts['host'];
+			$home_scheme = isset( $home_parts['scheme'] ) ? strtolower( (string) $home_parts['scheme'] ) : 'https';
+			$home_host   = strtolower( (string) $home_parts['host'] );
+			$home_port   = isset( $home_parts['port'] ) ? (int) $home_parts['port'] : 0;
+			$home_origin = $home_scheme . '://' . $home_host . ( $home_port > 0 ? ':' . $home_port : '' );
 		}
 
 		// Inject when: different origin OR when the report endpoint uses a
 		// non-default port (dev/staging scenarios with an explicit port).
-		$report_port = isset( $report_parts['port'] ) ? (int) $report_parts['port'] : 0;
-		$default_ports = array( 80, 443, 0 );
-		$same_origin   = '' !== $home_origin && strtolower( $report_origin ) === strtolower( $home_origin );
+		$default_ports    = array( 80, 443, 0 );
+		$same_origin      = '' !== $home_origin && strtolower( $report_origin ) === strtolower( $home_origin );
 		$non_default_port = $report_port > 0 && ! in_array( $report_port, $default_ports, true );
 
 		if ( $same_origin && ! $non_default_port ) {
@@ -2813,7 +2868,7 @@ class SPFW_Module_Hardening implements SPFW_Module {
 				return $policy;
 			}
 
-			$tokens[] = $report_origin;
+			$tokens[]                  = $report_origin;
 			$directives['connect-src'] = $tokens;
 		} else {
 			// No connect-src directive — add one with 'self' + the report origin.
@@ -3040,34 +3095,42 @@ class SPFW_Module_Hardening implements SPFW_Module {
 	 * proxies / CDNs (QUIC.cloud, Cloudflare, etc.) that terminate TLS at the
 	 * edge and forward the original request details via standard headers.
 	 *
-	 * Returns the best-known {scheme, host} pair. When no proxy headers are
-	 * present the values come from the direct connection (is_ssl() for scheme,
+	 * Returns the best-known {scheme, host} pair. Forwarded headers are only
+	 * honored when the `spfw_trust_forwarded_headers` filter returns true; the
+	 * host is then still restricted to this site's hosts (home_url/site_url,
+	 * plus the `spfw_trusted_proxy_hosts` filter). Without that opt-in the
+	 * values come from the direct connection (is_ssl() for scheme, a validated
 	 * HTTP_HOST for host), so non-proxied sites are unaffected.
 	 *
 	 * @return array{scheme:string,host:string}
 	 */
 	private static function request_origin() {
+		$setting_enabled = (bool) SPFW_Settings::value( 'hardening', 'trust_forwarded_headers', false );
+		$trust_forwarded = (bool) apply_filters( 'spfw_trust_forwarded_headers', $setting_enabled );
+
 		// --- Scheme ---
 		$scheme = is_ssl() ? 'https' : 'http';
 
-		if ( isset( $_SERVER['HTTP_X_FORWARDED_PROTO'] ) ) {
-			$proto = strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_PROTO'] ) ) );
-			// X-Forwarded-Proto may be comma-separated (first = original client).
-			$proto  = trim( explode( ',', $proto )[0] );
-			$scheme = in_array( $proto, array( 'https', 'http' ), true ) ? $proto : $scheme;
-		} elseif ( isset( $_SERVER['HTTP_X_FORWARDED_SSL'] ) ) {
-			$ssl = strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_SSL'] ) ) );
-			if ( in_array( $ssl, array( 'on', '1' ), true ) ) {
+		if ( $trust_forwarded ) {
+			if ( isset( $_SERVER['HTTP_X_FORWARDED_PROTO'] ) ) {
+				$proto = strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_PROTO'] ) ) );
+				// X-Forwarded-Proto may be comma-separated (first = original client).
+				$proto  = trim( explode( ',', $proto )[0] );
+				$scheme = in_array( $proto, array( 'https', 'http' ), true ) ? $proto : $scheme;
+			} elseif ( isset( $_SERVER['HTTP_X_FORWARDED_SSL'] ) ) {
+				$ssl = strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_SSL'] ) ) );
+				if ( in_array( $ssl, array( 'on', '1' ), true ) ) {
+					$scheme = 'https';
+				}
+			} elseif ( isset( $_SERVER['HTTP_X_FORWARDED_PORT'] ) && '443' === sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_PORT'] ) ) ) {
 				$scheme = 'https';
 			}
-		} elseif ( isset( $_SERVER['HTTP_X_FORWARDED_PORT'] ) && '443' === sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_PORT'] ) ) ) {
-			$scheme = 'https';
 		}
 
 		// --- Host ---
 		$host = '';
 
-		if ( isset( $_SERVER['HTTP_X_FORWARDED_HOST'] ) ) {
+		if ( $trust_forwarded && isset( $_SERVER['HTTP_X_FORWARDED_HOST'] ) ) {
 			// X-Forwarded-Host may be comma-separated (first = original client).
 			$host = strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_FORWARDED_HOST'] ) ) );
 			$host = trim( explode( ',', $host )[0] );
@@ -3075,13 +3138,116 @@ class SPFW_Module_Hardening implements SPFW_Module {
 			$host = strtolower( sanitize_text_field( wp_unslash( $_SERVER['HTTP_HOST'] ) ) );
 		}
 
-		// Strip any port suffix from the host (e.g. "example.com:8080").
-		$host = preg_replace( '/:\d+$/', '', $host );
+		$host = self::sanitize_request_host( $host );
+
+		// Never reflect an arbitrary Host / X-Forwarded-Host into the CSP
+		// report URI or connect-src. Only hosts belonging to this site (or an
+		// explicitly filtered trusted-proxy list) are accepted; anything else
+		// falls back to the configured home URL host.
+		if ( '' === $host || ! self::host_is_trusted( $host ) ) {
+			$home_host = wp_parse_url( home_url(), PHP_URL_HOST );
+			$host      = is_string( $home_host ) ? strtolower( $home_host ) : '';
+		}
 
 		return array(
 			'scheme' => $scheme,
 			'host'   => $host,
 		);
+	}
+
+	/**
+	 * Validate and normalize a Host header value into a bare hostname.
+	 *
+	 * @param string $host Raw host value.
+	 * @return string Normalized hostname, or '' when invalid.
+	 */
+	private static function sanitize_request_host( $host ) {
+		$host = strtolower( trim( (string) $host ) );
+
+		if ( '' === $host ) {
+			return '';
+		}
+
+		// IPv6 literals in brackets, with an optional port.
+		if ( preg_match( '/^(\[[0-9a-f:]+\])(?::\d{1,5})?$/', $host, $m ) ) {
+			return $m[1];
+		}
+
+		// Strip an optional port suffix before validating the hostname.
+		$host = preg_replace( '/:\d{1,5}$/', '', $host );
+
+		if ( '' === $host || false !== strpos( $host, '..' ) || '.' === $host[0] || '.' === substr( $host, -1 ) ) {
+			return '';
+		}
+
+		if ( ! preg_match( '/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/', $host ) ) {
+			return '';
+		}
+
+		return $host;
+	}
+
+	/**
+	 * Whether a host belongs to this site and may be used in CSP origins.
+	 *
+	 * Filters can extend the list with additional trusted hostnames when a
+	 * site legitimately serves pages from CDN or alias domains.
+	 *
+	 * @param string $host Normalized hostname.
+	 * @return bool
+	 */
+	private static function host_is_trusted( $host ) {
+		if ( '' === $host ) {
+			return false;
+		}
+
+		$urls = array( home_url() );
+
+		if ( function_exists( 'site_url' ) ) {
+			$urls[] = site_url();
+		}
+
+		$hosts = array();
+
+		foreach ( $urls as $url ) {
+			$parsed = wp_parse_url( $url, PHP_URL_HOST );
+
+			if ( is_string( $parsed ) && '' !== $parsed ) {
+				$hosts[] = strtolower( $parsed );
+			}
+		}
+
+		$configured = SPFW_Settings::value( 'hardening', 'trusted_proxy_hosts', array() );
+
+		if ( is_array( $configured ) ) {
+			foreach ( $configured as $candidate ) {
+				$candidate = strtolower( trim( (string) $candidate ) );
+
+				if ( '' !== $candidate ) {
+					$hosts[] = $candidate;
+				}
+			}
+		}
+
+		/**
+		 * Filter additional hostnames that are trusted as this site's own
+		 * host when interpreting Host and forwarded headers.
+		 *
+		 * @param string[] $hosts Trusted hostnames (home_url and site_url hosts).
+		 */
+		$filtered = apply_filters( 'spfw_trusted_proxy_hosts', $hosts );
+
+		if ( is_array( $filtered ) ) {
+			foreach ( $filtered as $candidate ) {
+				$candidate = strtolower( trim( (string) $candidate ) );
+
+				if ( '' !== $candidate ) {
+					$hosts[] = $candidate;
+				}
+			}
+		}
+
+		return in_array( strtolower( $host ), array_unique( $hosts ), true );
 	}
 
 	/**

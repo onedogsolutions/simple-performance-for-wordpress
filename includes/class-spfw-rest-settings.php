@@ -795,20 +795,8 @@ class SPFW_Rest_Settings {
 	public function receive_csp_report( $request ) {
 		// Prevent CDN / page-cache from caching this endpoint's response.
 		if ( ! headers_sent() ) {
-			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
-			header( 'Pragma: no-cache' );
-			header( 'X-Robots-Tag: noindex, noarchive' );
-
-			// CORS: browsers will make a cross-origin POST when a CDN or proxy
-			// rewrites the report URI to a different origin than the page. Without
-			// this header the preflight or POST itself is blocked and reports are
-			// silently dropped.
-			$origin = isset( $_SERVER['HTTP_ORIGIN'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_ORIGIN'] ) ) : '';
-			if ( '' !== $origin ) {
-				header( 'Access-Control-Allow-Origin: ' . $origin );
-				header( 'Access-Control-Allow-Methods: POST, OPTIONS' );
-				header( 'Access-Control-Allow-Headers: Content-Type' );
-				header( 'Vary: Origin' );
+			foreach ( self::cors_headers() as $header ) {
+				header( $header );
 			}
 		}
 
@@ -844,6 +832,27 @@ class SPFW_Rest_Settings {
 		}
 
 		return new WP_REST_Response( null, 204 );
+	}
+
+	/**
+	 * Fixed response headers for the public CSP report endpoint.
+	 *
+	 * A literal wildcard is used instead of reflecting the request's Origin
+	 * header: this unauthenticated endpoint returns no body and sends no
+	 * credentials, so browsers need no origin-specific approval. Reflecting
+	 * arbitrary Origin input into response headers is unsafe and unnecessary.
+	 *
+	 * @return string[]
+	 */
+	private static function cors_headers() {
+		return array(
+			'Cache-Control: no-store, no-cache, must-revalidate, max-age=0',
+			'Pragma: no-cache',
+			'X-Robots-Tag: noindex, noarchive',
+			'Access-Control-Allow-Origin: *',
+			'Access-Control-Allow-Methods: POST, OPTIONS',
+			'Access-Control-Allow-Headers: Content-Type',
+		);
 	}
 
 	/**
@@ -1558,6 +1567,12 @@ class SPFW_Rest_Settings {
 		unset( $incoming['hardening']['uploads_htaccess_hash'] );
 		unset( $incoming['hardening']['root_htaccess_hash'] );
 		unset( $incoming['hardening']['htaccess_enforcement'] );
+		unset( $incoming['hardening']['user_ini_hash'] );
+		unset( $incoming['hardening']['user_ini_guard_hash'] );
+		unset( $incoming['hardening']['user_ini_canary_hash'] );
+		unset( $incoming['hardening']['user_ini_written'] );
+		unset( $incoming['hardening']['output_changed'] );
+		unset( $incoming['hardening']['cache_purged'] );
 		unset( $incoming['hardening']['file_monitor_snapshot'] );
 		unset( $incoming['hardening']['file_monitor_last_scan'] );
 		unset( $incoming['hardening']['file_monitor_pending'] );
@@ -1767,18 +1782,23 @@ class SPFW_Rest_Settings {
 		$errors = array();
 
 		foreach ( $urls as $url ) {
-			$response = wp_remote_get(
-				$url,
-				array(
-					'timeout'     => 15,
-					'sslverify'   => false,
-					'headers'     => array(
-						'Cache-Control' => 'no-cache, no-store, must-revalidate',
-						'Pragma'        => 'no-cache',
-					),
-					'redirection' => 3,
-				)
+			$args = array(
+				'timeout'     => 15,
+				'headers'     => array(
+					'Cache-Control' => 'no-cache, no-store, must-revalidate',
+					'Pragma'        => 'no-cache',
+				),
+				'redirection' => 3,
 			);
+
+			// Try verified TLS first; only fall back once on a loopback TLS
+			// failure with self-signed or mismatched certificates.
+			$response = wp_remote_get( $url, $args );
+
+			if ( is_wp_error( $response ) ) {
+				$args['sslverify'] = false;
+				$response          = wp_remote_get( $url, $args );
+			}
 
 			if ( is_wp_error( $response ) ) {
 				$errors[] = $url . ': ' . $response->get_error_message();

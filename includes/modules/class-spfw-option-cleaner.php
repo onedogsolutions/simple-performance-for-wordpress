@@ -135,11 +135,21 @@ class SPFW_Option_Cleaner {
 		global $wpdb;
 
 		$deleted = 0;
+		$owned   = self::get_owned_prefixes();
+		$safe    = self::get_core_safelist();
 
 		foreach ( $prefixes as $prefix ) {
 			$prefix = sanitize_key( $prefix );
 
-			if ( '' === $prefix ) {
+			if ( strlen( $prefix ) < 3 ) {
+				continue;
+			}
+
+			// Never delete core options or options belonging to an installed
+			// plugin (including this one), even when an overlapping prefix is
+			// supplied. A broad or mistaken prefix would wipe siteurl,
+			// active_plugins, or wp_user_roles and lock the site out.
+			if ( self::prefix_conflicts( $prefix, $owned ) || self::prefix_conflicts( $prefix, $safe ) ) {
 				continue;
 			}
 
@@ -176,6 +186,29 @@ class SPFW_Option_Cleaner {
 		}
 
 		return $deleted;
+	}
+
+	/**
+	 * Whether a prefix overlaps any protected option prefix.
+	 *
+	 * @param string   $prefix    Sanitized prefix to delete.
+	 * @param string[] $protected Protected prefix names (core or owned).
+	 * @return bool
+	 */
+	private static function prefix_conflicts( $prefix, array $protected ) {
+		foreach ( $protected as $item ) {
+			$item = (string) $item;
+
+			if ( '' === $item ) {
+				continue;
+			}
+
+			if ( $item === $prefix || 0 === strpos( $item, $prefix ) || 0 === strpos( $prefix, $item ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

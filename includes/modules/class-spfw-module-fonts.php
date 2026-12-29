@@ -84,6 +84,13 @@ class SPFW_Module_Fonts implements SPFW_Module {
 	const MAX_LINKED_CSS = 10;
 
 	/**
+	 * Largest remote font file accepted for local storage, in bytes.
+	 *
+	 * @var int
+	 */
+	const MAX_FONT_BYTES = 5242880;
+
+	/**
 	 * Modern Chrome UA so Google returns .woff2 sources and the loopback
 	 * request looks like a real browser.
 	 */
@@ -212,11 +219,95 @@ class SPFW_Module_Fonts implements SPFW_Module {
 	 * @return string
 	 */
 	public function capture_style_src( $src ) {
-		if ( is_string( $src ) && false !== strpos( $src, '//fonts.googleapis.com/css' ) ) {
+		if ( is_string( $src ) && $this->is_google_css_url( $src ) ) {
 			$this->captured_urls[] = $src;
 		}
 
 		return $src;
+	}
+
+	/**
+	 * Whether a URL is a Google Fonts stylesheet URL on the canonical host.
+	 *
+	 * The host is parsed and compared exactly on purpose: a substring check
+	 * would accept `https://evil.example/fonts.googleapis.com/css` or a
+	 * user-info URL such as `https://fonts.googleapis.com@evil.example/css`,
+	 * which turns a font scan into arbitrary SSRF.
+	 *
+	 * @param string $url Candidate URL (absolute or protocol-relative).
+	 * @return bool
+	 */
+	private function is_google_css_url( $url ) {
+		$url = trim( (string) $url );
+
+		if ( '' === $url ) {
+			return false;
+		}
+
+		if ( 0 === strpos( $url, '//' ) ) {
+			$url = 'https:' . $url;
+		}
+
+		$parts = wp_parse_url( $url );
+
+		if ( ! is_array( $parts ) ) {
+			return false;
+		}
+
+		$scheme = isset( $parts['scheme'] ) ? strtolower( (string) $parts['scheme'] ) : '';
+		$host   = isset( $parts['host'] ) ? strtolower( (string) $parts['host'] ) : '';
+		$path   = isset( $parts['path'] ) ? (string) $parts['path'] : '';
+
+		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+			return false;
+		}
+
+		if ( 'fonts.googleapis.com' !== $host ) {
+			return false;
+		}
+
+		if ( isset( $parts['port'] ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return false;
+		}
+
+		return 0 === strpos( $path, '/css' );
+	}
+
+	/**
+	 * Whether a URL is a font file on the canonical Google static font host.
+	 *
+	 * @param string $url Candidate font URL (absolute or protocol-relative).
+	 * @return bool
+	 */
+	private function is_gstatic_font_url( $url ) {
+		$url = trim( (string) $url );
+
+		if ( '' === $url ) {
+			return false;
+		}
+
+		if ( 0 === strpos( $url, '//' ) ) {
+			$url = 'https:' . $url;
+		}
+
+		$parts = wp_parse_url( $url );
+
+		if ( ! is_array( $parts ) ) {
+			return false;
+		}
+
+		$scheme = isset( $parts['scheme'] ) ? strtolower( (string) $parts['scheme'] ) : '';
+		$host   = isset( $parts['host'] ) ? strtolower( (string) $parts['host'] ) : '';
+
+		if ( 'https' !== $scheme || 'fonts.gstatic.com' !== $host ) {
+			return false;
+		}
+
+		if ( isset( $parts['port'] ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return false;
+		}
+
+		return true;
 	}
 
 	/**
@@ -696,7 +787,7 @@ class SPFW_Module_Fonts implements SPFW_Module {
 	 */
 	private function scan_targets() {
 		$home    = home_url( '/' );
-		$host    = wp_parse_url( $home, PHP_URL_HOST );
+		$host    = strtolower( (string) wp_parse_url( $home, PHP_URL_HOST ) );
 		$targets = array( $home );
 
 		foreach ( $this->auto_sample_urls() as $url ) {
@@ -713,9 +804,20 @@ class SPFW_Module_Fonts implements SPFW_Module {
 				continue;
 			}
 
-			$abs_host = wp_parse_url( $abs, PHP_URL_HOST );
+			$abs_parts = wp_parse_url( $abs );
 
-			if ( $host && $abs_host && $abs_host !== $host ) {
+			if ( ! is_array( $abs_parts ) ) {
+				continue;
+			}
+
+			$abs_scheme = isset( $abs_parts['scheme'] ) ? strtolower( (string) $abs_parts['scheme'] ) : '';
+			$abs_host   = isset( $abs_parts['host'] ) ? strtolower( (string) $abs_parts['host'] ) : '';
+
+			if ( ! in_array( $abs_scheme, array( 'http', 'https' ), true ) || '' === $host || $abs_host !== $host ) {
+				continue;
+			}
+
+			if ( isset( $abs_parts['user'] ) || isset( $abs_parts['pass'] ) ) {
 				continue;
 			}
 
@@ -821,7 +923,7 @@ class SPFW_Module_Fonts implements SPFW_Module {
 		$faces = array();
 
 		foreach ( $this->parse_font_faces( $content ) as $face ) {
-			if ( false !== strpos( $face['src_url'], 'fonts.gstatic.com' ) ) {
+			if ( $this->is_gstatic_font_url( $face['src_url'] ) ) {
 				$faces[ $face['key'] ] = $face;
 			}
 		}
@@ -946,7 +1048,7 @@ class SPFW_Module_Fonts implements SPFW_Module {
 		}
 
 		$home  = home_url();
-		$host  = wp_parse_url( $home, PHP_URL_HOST );
+		$host  = strtolower( (string) wp_parse_url( $home, PHP_URL_HOST ) );
 		$found = array();
 		$seen  = 0;
 
@@ -973,14 +1075,25 @@ class SPFW_Module_Fonts implements SPFW_Module {
 			}
 
 			// Only follow same-origin stylesheets.
-			$abs_host = wp_parse_url( $abs, PHP_URL_HOST );
+			$abs_parts = wp_parse_url( $abs );
 
-			if ( $host && $abs_host && $abs_host !== $host ) {
+			if ( ! is_array( $abs_parts ) ) {
+				continue;
+			}
+
+			$abs_scheme = isset( $abs_parts['scheme'] ) ? strtolower( (string) $abs_parts['scheme'] ) : '';
+			$abs_host   = isset( $abs_parts['host'] ) ? strtolower( (string) $abs_parts['host'] ) : '';
+
+			if ( ! in_array( $abs_scheme, array( 'http', 'https' ), true ) || '' === $host || $abs_host !== $host ) {
+				continue;
+			}
+
+			if ( isset( $abs_parts['user'] ) || isset( $abs_parts['pass'] ) ) {
 				continue;
 			}
 
 			++$seen;
-			$body = $this->fetch_url_body( $abs );
+			$body = $this->fetch_url_body( $abs, true );
 
 			if ( false !== $body ) {
 				$found = array_merge( $found, $this->find_google_css_urls( $body ) );
@@ -1042,9 +1155,11 @@ class SPFW_Module_Fonts implements SPFW_Module {
 				$url = 'https:' . $url;
 			}
 
-			$url = str_replace( 'http://fonts.googleapis.com', 'https://fonts.googleapis.com', $url );
+			if ( 0 === stripos( $url, 'http://' ) ) {
+				$url = 'https://' . substr( $url, 7 );
+			}
 
-			if ( false !== strpos( $url, 'fonts.googleapis.com/css' ) ) {
+			if ( $this->is_google_css_url( $url ) ) {
 				$out[ $url ] = $url;
 			}
 		}
@@ -1109,15 +1224,17 @@ class SPFW_Module_Fonts implements SPFW_Module {
 	/**
 	 * Fetch an arbitrary URL body with a browser-like UA.
 	 *
-	 * @param string $url URL to fetch.
+	 * @param string $url             URL to fetch.
+	 * @param bool   $allow_redirects Whether to follow redirects (same-origin stylesheet fetches only).
 	 * @return string|false
 	 */
-	private function fetch_url_body( $url ) {
-		$response = wp_remote_get(
+	private function fetch_url_body( $url, $allow_redirects = false ) {
+		$response = wp_safe_remote_get(
 			$url,
 			array(
-				'timeout'    => 15,
-				'user-agent' => self::CHROME_UA,
+				'timeout'     => 15,
+				'user-agent'  => self::CHROME_UA,
+				'redirection' => $allow_redirects ? 3 : 0,
 			)
 		);
 
@@ -1135,7 +1252,17 @@ class SPFW_Module_Fonts implements SPFW_Module {
 	 * @return string|false Basename of the saved file, or false on failure.
 	 */
 	private function download_font( $url ) {
-		$response = wp_remote_get( $url, array( 'timeout' => 20 ) );
+		if ( ! $this->is_gstatic_font_url( $url ) ) {
+			return false;
+		}
+
+		$response = wp_safe_remote_get(
+			$url,
+			array(
+				'timeout'     => 20,
+				'redirection' => 0,
+			)
+		);
 
 		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
 			return false;
@@ -1143,7 +1270,11 @@ class SPFW_Module_Fonts implements SPFW_Module {
 
 		$body = wp_remote_retrieve_body( $response );
 
-		if ( '' === $body || ! $this->ensure_fonts_dir() ) {
+		if ( ! is_string( $body ) || strlen( $body ) < 4 || strlen( $body ) > self::MAX_FONT_BYTES || 'wOF2' !== substr( $body, 0, 4 ) ) {
+			return false;
+		}
+
+		if ( ! $this->ensure_fonts_dir() ) {
 			return false;
 		}
 

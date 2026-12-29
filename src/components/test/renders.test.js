@@ -379,6 +379,41 @@ describe( 'HardeningSettings', () => {
 			)
 		).not.toThrow();
 	} );
+
+	it( 'renders reverse-proxy trust settings with alias hosts', () => {
+		const container = document.createElement( 'div' );
+		document.body.appendChild( container );
+		const root = createRoot( container );
+
+		act( () =>
+			root.render(
+				<HardeningSettings
+					{ ...hardeningProps }
+					settings={ {
+						hardening: {
+							trust_forwarded_headers: true,
+							trusted_proxy_hosts: [
+								'www.example.com',
+								'staging.example.com',
+							],
+						},
+					} }
+				/>
+			)
+		);
+
+		const textarea = container.querySelector(
+			'#spfw-trusted-proxy-hosts'
+		);
+
+		expect( textarea ).not.toBeNull();
+		expect( textarea.value ).toBe(
+			'www.example.com\nstaging.example.com'
+		);
+
+		act( () => root.unmount() );
+		container.remove();
+	} );
 } );
 
 describe( 'FileReviewPanel', () => {

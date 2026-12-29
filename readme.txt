@@ -4,7 +4,7 @@ Tags: performance, security, rest-api, litespeed, fonts
 Requires at least: 6.0
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 2.25.0
+Stable tag: 2.26.0
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -63,6 +63,7 @@ Simple Performance for WordPress consolidates highest-value performance, REST AP
 * Add a Content-Security-Policy header with a visual policy builder — toggle the allowed sources per directive (scripts, styles, images, fonts, …) and watch the policy string build itself, or switch to Advanced mode to edit the raw policy and add your own directives
 * See exactly what a policy blocks: whenever CSP is active, blocked resources are collected and shown as warnings next to the directive that blocked them, with a one-click "Allow" to add the source — clear every violation in Report-Only before you enforce, and keep catching real breakage after. Can skip logged-in users so the block editor and admin bar keep working
 * Add an HTTP Strict Transport Security (HSTS) header with a configurable max-age, includeSubDomains, and preload — only sent on HTTPS responses, including behind a reverse proxy that terminates TLS at the edge (e.g. QUIC.cloud)
+* A dashboard toggle for sites behind Cloudflare, QUIC.cloud, or another reverse proxy to trust forwarded headers, with an optional list of alias hostnames, so CSP report URLs and HTTPS detection work without editing PHP code
 
 = Google Fonts Localizer & Discovery =
 * Scans a representative sample of your pages for Google Fonts references and downloads the .woff2 files to your own server
@@ -106,6 +107,13 @@ Nothing changes. The "self-host Google Fonts" feature only takes effect once a s
 No — the compiled admin interface ships in the plugin ZIP. Node.js and npm are only needed if you're developing the plugin itself from source.
 
 == Changelog ==
+
+= 2.26.0 =
+* Added: a "Trust reverse-proxy headers (Cloudflare / QUIC.cloud)" toggle under Hardening, with an optional alias-hostname list. Sites behind a CDN or reverse proxy can enable forwarded-header trust in the dashboard instead of adding PHP filters, keeping CSP violation report URLs and HTTPS/HSTS detection accurate. The setting is off by default.
+* Security: Google Fonts scanning now validates Google Fonts and gstatic URLs by exact hostname and HTTPS scheme, uses safe remote requests without external redirects, and rejects downloaded files that are not valid WOFF2 fonts or exceed 5 MB, closing SSRF and arbitrary file write paths.
+* Security: CSP origin handling ignores spoofed Host and X-Forwarded headers unless trusted-proxy headers are enabled, validates configured hosts, rejects unsafe characters in report URLs, and uses a fixed wildcard CORS header on the public CSP report endpoint.
+* Security: MainWP settings actions now require the manage_options capability and strip site-specific hashes, probe caches, and scan payloads from incoming updates.
+* Security: settings sanitization validates discovered font CSS and files plus cached .htaccess enforcement results; option and capability cleaners refuse short or protected prefixes and never strip core capabilities; OPTIMIZE TABLE only runs on validated WordPress-prefixed tables; root .htaccess rewrite rules work on subdirectory and own-directory installs; author-enumeration blocking also handles URL-encoded and array-shaped author parameters; script-hash scanning verifies TLS before falling back.
 
 = 2.25.0 =
 * Added: "Disable random content redirects" on the Core tab, **on by default**. WordPress 7.2 answers `/random/` — and `?random` on the home page or any archive — by running the main query and sending a 302 redirect to a randomly selected post. The response can never be cached, because core sends no-cache headers with the redirect, so on LiteSpeed every request is a full PHP and database round trip that the page cache is obliged to miss — and a redirect that did get cached would hand every visitor the same "random" post. Choosing the post is not free either: core samples up to 50 IDs across the whole post ID range and then runs the archive query those IDs came from, which is the same cost that makes it exclude search. The toggle uses WordPress' own `wp_enable_random_content_redirect` switch, so switching it off restores core's behavior exactly. No effect on WordPress 7.1 and older, which have no such feature. Switching it on stops the redirect immediately; on a site whose database already holds `/random/` rewrite rules, that address keeps showing the page it used to redirect from until permalinks are re-saved under Settings → Permalinks, after which it returns 404.

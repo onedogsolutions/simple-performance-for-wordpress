@@ -101,10 +101,25 @@ class SPFW_Capability_Cleaner {
 		global $wp_roles;
 
 		$removed = 0;
+		$owned   = self::get_owned_prefixes();
+		$core    = self::get_core_capabilities();
+		$clean   = array();
 
-		$sanitized = array_filter( array_map( 'sanitize_key', $prefixes ) );
+		foreach ( $prefixes as $prefix ) {
+			$prefix = sanitize_key( $prefix );
 
-		if ( empty( $sanitized ) ) {
+			if ( strlen( $prefix ) < 3 ) {
+				continue;
+			}
+
+			if ( self::prefix_conflicts( $prefix, $owned ) ) {
+				continue;
+			}
+
+			$clean[] = $prefix;
+		}
+
+		if ( empty( $clean ) ) {
 			return 0;
 		}
 
@@ -116,7 +131,13 @@ class SPFW_Capability_Cleaner {
 			}
 
 			foreach ( array_keys( $role_data['capabilities'] ) as $cap ) {
-				foreach ( $sanitized as $prefix ) {
+				// Core capabilities are never "ghost" capabilities, regardless
+				// of what prefix a caller supplied.
+				if ( isset( $core[ $cap ] ) ) {
+					continue;
+				}
+
+				foreach ( $clean as $prefix ) {
 					if ( 0 === strpos( $cap, $prefix ) ) {
 						$role->remove_cap( $cap );
 						$removed++;
@@ -127,6 +148,29 @@ class SPFW_Capability_Cleaner {
 		}
 
 		return $removed;
+	}
+
+	/**
+	 * Whether a prefix overlaps any prefix owned by an installed plugin.
+	 *
+	 * @param string   $prefix Sanitized prefix to strip.
+	 * @param string[] $owned  Owned prefix names.
+	 * @return bool
+	 */
+	private static function prefix_conflicts( $prefix, array $owned ) {
+		foreach ( $owned as $item ) {
+			$item = (string) $item;
+
+			if ( '' === $item ) {
+				continue;
+			}
+
+			if ( $item === $prefix || 0 === strpos( $item, $prefix ) || 0 === strpos( $prefix, $item ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

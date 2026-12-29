@@ -96,6 +96,12 @@ class SPFW_Settings {
 				'protect_sensitive_files' => false,
 				'block_xmlrpc_file'     => false,
 				'disable_xmlrpc'        => false,
+				// Trust reverse-proxy headers (Cloudflare, QUIC.cloud, etc.) when
+				// deciding the request's public origin for CSP report URLs and
+				// HTTPS detection. Off by default because untrusted clients can
+				// spoof X-Forwarded-* headers.
+				'trust_forwarded_headers' => false,
+				'trusted_proxy_hosts'     => array(),
 				'root_htaccess_hash'    => '',
 				// The `.user.ini` strategy's own integrity hashes: the ini that
 				// names the guard, and the generated guard itself. Separate
@@ -677,6 +683,7 @@ class SPFW_Settings {
 			'generic_login_errors',
 			'protect_sensitive_files',
 			'block_xmlrpc_file',
+			'trust_forwarded_headers',
 			'security_headers',
 			'csp_enabled',
 			'csp_report_only',
@@ -689,6 +696,10 @@ class SPFW_Settings {
 		foreach ( $hardening_bools as $key ) {
 			$clean['hardening'][ $key ] = self::to_bool( $hardening, $key, $defaults['hardening'][ $key ] );
 		}
+
+		$clean['hardening']['trusted_proxy_hosts'] = self::sanitize_trusted_hosts(
+			isset( $hardening['trusted_proxy_hosts'] ) ? $hardening['trusted_proxy_hosts'] : $defaults['hardening']['trusted_proxy_hosts']
+		);
 
 		$hash                                = isset( $hardening['htaccess_hash'] ) ? sanitize_text_field( $hardening['htaccess_hash'] ) : '';
 		$clean['hardening']['htaccess_hash'] = preg_match( '/^[a-f0-9]{40}$/', $hash ) ? $hash : '';
@@ -709,11 +720,11 @@ class SPFW_Settings {
 		}
 
 		// Enforcement probe cache: internal-only (populated by the verification
-		// probe, never user-supplied through the settings form). Pass the shaped
-		// array through when present and array-shaped.
-		$clean['hardening']['htaccess_enforcement'] = isset( $hardening['htaccess_enforcement'] ) && is_array( $hardening['htaccess_enforcement'] )
-			? $hardening['htaccess_enforcement']
-			: array();
+		// probe, never trusted through user-supplied input). Validate its shape
+		// so malformed or spoofed probe data cannot reach the admin UI.
+		$clean['hardening']['htaccess_enforcement'] = self::sanitize_htaccess_enforcement(
+			isset( $hardening['htaccess_enforcement'] ) ? $hardening['htaccess_enforcement'] : array()
+		);
 
 		// Permissions-Policy: feature => allowlist map.
 		$clean['hardening']['permissions_policy'] = self::sanitize_permissions_policy(
@@ -816,7 +827,9 @@ class SPFW_Settings {
 		$fonts = isset( $input['fonts'] ) && is_array( $input['fonts'] ) ? $input['fonts'] : array();
 
 		$clean['fonts']['localize_google']  = self::to_bool( $fonts, 'localize_google', $defaults['fonts']['localize_google'] );
-		$clean['fonts']['discovered']       = isset( $fonts['discovered'] ) && is_array( $fonts['discovered'] ) ? $fonts['discovered'] : array();
+		$clean['fonts']['discovered']       = self::sanitize_discovered_fonts(
+			isset( $fonts['discovered'] ) ? $fonts['discovered'] : array()
+		);
 		$clean['fonts']['last_scan']        = isset( $fonts['last_scan'] ) ? absint( $fonts['last_scan'] ) : 0;
 		$clean['fonts']['manual_families']  = self::sanitize_font_families(
 			isset( $fonts['manual_families'] ) ? $fonts['manual_families'] : $defaults['fonts']['manual_families']
@@ -1139,6 +1152,7 @@ class SPFW_Settings {
 	private static function sanitize_scan_urls( $raw ) {
 		$items = is_array( $raw ) ? $raw : preg_split( '/[\r\n]+/', (string) $raw );
 		$home  = wp_parse_url( home_url(), PHP_URL_HOST );
+		$home  = is_string( $home ) ? strtolower( $home ) : '';
 		$clean = array();
 
 		foreach ( $items as $item ) {
@@ -1159,7 +1173,14 @@ class SPFW_Settings {
 				continue;
 			}
 
-			$url = esc_url_raw( $item );
+			$scheme = wp_parse_url( $item, PHP_URL_SCHEME );
+			$scheme = is_string( $scheme ) ? strtolower( $scheme ) : '';
+
+			if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+				continue;
+			}
+
+			$url = esc_url_raw( $item, array( 'http', 'https' ) );
 
 			if ( '' === $url ) {
 				continue;
@@ -1167,7 +1188,7 @@ class SPFW_Settings {
 
 			$host = wp_parse_url( $url, PHP_URL_HOST );
 
-			if ( $home && $host && $host !== $home ) {
+			if ( '' === $home || ! is_string( $host ) || '' === $host || strtolower( $host ) !== $home ) {
 				continue;
 			}
 
@@ -1282,6 +1303,234 @@ class SPFW_Settings {
 		}
 
 		return array_values( array_unique( $clean ) );
+	}
+
+	/**
+	 * Sanitize a list of additional hostnames trusted as this site's own
+	 * host when interpreting Host / X-Forwarded-* headers. A pasted full URL is
+	 * reduced to its hostname; invalid entries are dropped.
+	 *
+	 * @param mixed $raw Array or newline/comma-separated list of hostnames.
+	 * @return string[]
+	 */
+	private static function sanitize_trusted_hosts( $raw ) {
+		$items = is_array( $raw ) ? $raw : preg_split( '/[\r\n,]+/', (string) $raw );
+		$clean = array();
+
+		foreach ( $items as $item ) {
+			$item = strtolower( trim( (string) $item ) );
+
+			if ( '' === $item ) {
+				continue;
+			}
+
+			if ( preg_match( '#^https?://#i', $item ) ) {
+				$host = wp_parse_url( $item, PHP_URL_HOST );
+				$item = is_string( $host ) ? strtolower( $host ) : '';
+			}
+
+			if ( '' === $item || strlen( $item ) > 253 ) {
+				continue;
+			}
+
+			if ( ! preg_match( '/^(?:\[[0-9a-f:]+\]|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)$/', $item ) ) {
+				continue;
+			}
+
+			$clean[] = $item;
+		}
+
+		return array_slice( array_values( array_unique( $clean ) ), 0, 20 );
+	}
+
+	/**
+	 * Sanitize the internal enforcement-probe cache into its known shape.
+	 *
+	 * @param mixed $raw Stored or submitted probe result.
+	 * @return array
+	 */
+	private static function sanitize_htaccess_enforcement( $raw ) {
+		if ( ! is_array( $raw ) || empty( $raw ) ) {
+			return array();
+		}
+
+		$clean          = array();
+		$allowed_states = array( 'enforced', 'not_enforced', 'unknown', 'broken', 'allowed', 'whitelist_blocked' );
+
+		if ( isset( $raw['htaccess_honored'] ) ) {
+			$honored = strtolower( sanitize_text_field( (string) $raw['htaccess_honored'] ) );
+			$clean['htaccess_honored'] = in_array( $honored, array( 'yes', 'no', 'unknown' ), true ) ? $honored : 'unknown';
+		}
+
+		$clean['whitelist_blocked'] = ! empty( $raw['whitelist_blocked'] );
+		$clean['strategy_broken']   = ! empty( $raw['strategy_broken'] );
+
+		$targets = array();
+
+		if ( isset( $raw['targets'] ) && is_array( $raw['targets'] ) ) {
+			foreach ( array_slice( $raw['targets'], 0, 50 ) as $row ) {
+				if ( ! is_array( $row ) || ! isset( $row['target'] ) ) {
+					continue;
+				}
+
+				$target = strtolower( sanitize_text_field( (string) $row['target'] ) );
+
+				if ( ! preg_match( '/^[a-z0-9_-]+$/', $target ) ) {
+					continue;
+				}
+
+				$state = isset( $row['state'] ) ? strtolower( sanitize_text_field( (string) $row['state'] ) ) : 'unknown';
+
+				$targets[] = array(
+					'target'        => $target,
+					'label'         => isset( $row['label'] ) ? sanitize_text_field( (string) $row['label'] ) : '',
+					'url'           => isset( $row['url'] ) ? esc_url_raw( (string) $row['url'], array( 'http', 'https' ) ) : '',
+					'observed_code' => isset( $row['observed_code'] ) ? absint( $row['observed_code'] ) : 0,
+					'expected'      => isset( $row['expected'] ) ? sanitize_text_field( (string) $row['expected'] ) : '',
+					'state'         => in_array( $state, $allowed_states, true ) ? $state : 'unknown',
+				);
+			}
+		}
+
+		$clean['targets'] = $targets;
+
+		if ( isset( $raw['checked'] ) ) {
+			$clean['checked'] = absint( $raw['checked'] );
+		}
+
+		$hashes = array();
+
+		if ( isset( $raw['payload_hashes'] ) && is_array( $raw['payload_hashes'] ) ) {
+			foreach ( array( 'plugins', 'uploads', 'root', 'user_ini', 'user_ini_guard' ) as $target ) {
+				if ( isset( $raw['payload_hashes'][ $target ] ) ) {
+					$hash = sanitize_text_field( (string) $raw['payload_hashes'][ $target ] );
+
+					$hashes[ $target ] = preg_match( '/^[a-f0-9]{40}$/', $hash ) ? $hash : '';
+				}
+			}
+		}
+
+		if ( ! empty( $hashes ) ) {
+			$clean['payload_hashes'] = $hashes;
+		}
+
+		return $clean;
+	}
+
+	/**
+	 * Validate the discovered-font payload stored for the Fonts module.
+	 *
+	 * The CSS is written verbatim to a frontend stylesheet, so every url()
+	 * must point at a local/tokenized woff2 file. Files are restricted to the
+	 * sha1 naming scheme download_font() produces.
+	 *
+	 * @param mixed $raw Stored or submitted discovered payload.
+	 * @return array
+	 */
+	private static function sanitize_discovered_fonts( $raw ) {
+		if ( ! is_array( $raw ) || empty( $raw ) ) {
+			return array();
+		}
+
+		$css = isset( $raw['css'] ) ? (string) $raw['css'] : '';
+
+		if ( '' !== $css && ! self::is_safe_font_css( $css ) ) {
+			$css = '';
+		}
+
+		$families = array();
+
+		if ( isset( $raw['families'] ) && is_array( $raw['families'] ) ) {
+			foreach ( array_slice( $raw['families'], 0, 100 ) as $family ) {
+				$family = trim( sanitize_text_field( (string) $family ) );
+
+				if ( '' !== $family ) {
+					$families[] = $family;
+				}
+			}
+		}
+
+		$files = array();
+
+		if ( isset( $raw['files'] ) && is_array( $raw['files'] ) ) {
+			foreach ( array_slice( $raw['files'], 0, 100 ) as $file ) {
+				$file = trim( (string) $file );
+
+				if ( preg_match( '/^[a-f0-9]{40}\.woff2$/', $file ) ) {
+					$files[] = $file;
+				}
+			}
+		}
+
+		$hash = isset( $raw['hash'] ) ? sanitize_text_field( (string) $raw['hash'] ) : '';
+
+		if ( ! preg_match( '/^[a-f0-9]{40}$/', $hash ) ) {
+			$hash = '' !== $css ? sha1( $css ) : '';
+		}
+
+		if ( '' === $css && empty( $families ) && empty( $files ) && '' === $hash ) {
+			return array();
+		}
+
+		return array(
+			'css'      => $css,
+			'families' => array_values( array_unique( $families ) ),
+			'files'    => array_values( array_unique( $files ) ),
+			'hash'     => $hash,
+		);
+	}
+
+	/**
+	 * Whether a stored font stylesheet looks like our generated @font-face CSS
+	 * and only references local/tokenized woff2 files.
+	 *
+	 * @param string $css Stylesheet text.
+	 * @return bool
+	 */
+	private static function is_safe_font_css( $css ) {
+		if ( '' === $css || strlen( $css ) > 500000 ) {
+			return false;
+		}
+
+		if ( preg_match( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $css ) ) {
+			return false;
+		}
+
+		if ( false !== stripos( $css, '@import' ) || false !== strpos( $css, '<' ) ) {
+			return false;
+		}
+
+		if ( substr_count( $css, '{' ) !== substr_count( $css, '}' ) ) {
+			return false;
+		}
+
+		if ( ! preg_match( '/@font-face\s*\{/i', $css ) ) {
+			return false;
+		}
+
+		if ( preg_match_all( '/url\(\s*([^)]+)\s*\)/i', $css, $matches ) ) {
+			foreach ( $matches[1] as $raw_url ) {
+				$url = trim( $raw_url, " \t\r\n\"'" );
+
+				if ( '' === $url ) {
+					return false;
+				}
+
+				if ( preg_match( '#^%%SPFW_FONTS_URL%%/[A-Za-z0-9._-]+\.woff2$#', $url ) ) {
+					continue;
+				}
+
+				if ( false !== strpos( $url, '..' ) ) {
+					return false;
+				}
+
+				if ( ! preg_match( '#^https?://[A-Za-z0-9.-]+(?::\d+)?(?:/[A-Za-z0-9._-]+)*/ods-fonts/[A-Za-z0-9._-]+\.woff2$#i', $url ) ) {
+					return false;
+				}
+			}
+		}
+
+		return true;
 	}
 
 	/**

@@ -622,8 +622,10 @@ class Htaccess_Enforcement_Test extends TestCase {
 	}
 
 	/**
-	 * Root RewriteRule patterns include the site path prefix for subdirectory
-	 * installs so /blog/readme.html is blocked on a /blog/ WordPress install.
+	 * RewriteRule patterns in the root .htaccess match paths relative to the
+	 * directory holding that file, so a /blog/ subdirectory install needs no
+	 * /blog/ prefix. Prefixing it made the rule miss xmlrpc.php (and the
+	 * sensitive files) on servers that honor RewriteRule but ignore <Files>.
 	 */
 	public function test_root_payload_rewrite_rules_respect_subdirectory_install() {
 		global $spfw_test_home_url;
@@ -637,8 +639,9 @@ class Htaccess_Enforcement_Test extends TestCase {
 		);
 		$payload = SPFW_Htaccess::payload( 'root' );
 
-		$this->assertStringContainsString( 'RewriteRule ^/?blog\\/(readme\\.html|license\\.txt|wp-config-sample\\.php|.*\\.(log|sql|bak|old|orig|env))$ - [F,L]', $payload );
-		$this->assertStringContainsString( 'RewriteRule ^/?blog\\/xmlrpc\\.php$ - [F,L]', $payload );
+		$this->assertStringContainsString( 'RewriteRule ^/?(readme\\.html|license\\.txt|wp-config-sample\\.php|.*\\.(log|sql|bak|old|orig|env))$ - [F,L]', $payload );
+		$this->assertStringContainsString( 'RewriteRule ^/?xmlrpc\\.php$ - [F,L]', $payload );
+		$this->assertStringNotContainsString( 'RewriteRule ^/?blog\\/', $payload );
 	}
 
 	/**
